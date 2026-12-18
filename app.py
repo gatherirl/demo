@@ -199,6 +199,9 @@ class Member:
     consent: Dict[str, bool]
     is_artist: bool = False
     joined: str = ""
+    email: str = ""
+    phone: str = ""
+    channels: Dict[str, bool] = field(default_factory=lambda: {"email": True, "text": False})
 
     def scoped_view(self, scope: str) -> Optional[Dict[str, Any]]:
         """An agent never sees a full member record.
@@ -212,6 +215,24 @@ class Member:
         if scope == "connections":
             base["interests"] = list(self.interests)
         return base
+
+
+def mask_email(address: str) -> str:
+    """Contact details are stored whole but displayed masked outside the steward view."""
+    local, _, domain = address.partition("@")
+    if not domain:
+        return "—"
+    return f"{local[:1]}•••@{domain}"
+
+
+def mask_phone(number: str) -> str:
+    digits = "".join(ch for ch in number if ch.isdigit())
+    return f"•••-•••-{digits[-4:]}" if len(digits) >= 4 else "—"
+
+
+def delivery_channels(member: "Member") -> List[str]:
+    """How the club may reach this member, in preference order."""
+    return [channel for channel in ("email", "text") if member.channels.get(channel)]
 
 
 def default_consent(**overrides: bool) -> Dict[str, bool]:
@@ -436,7 +457,21 @@ class InvitationAgent(BaseAgent):
                     "status": "blocked",
                     "reason": "opted out of contact",
                     "text": "",
+                    "channel": "",
                 }
+                blocked += 1
+                continue
+            channels = delivery_channels(m)
+            if not channels:
+                # Consent alone is not enough: there must be a way to reach them.
+                self.club.invites[m.id] = {
+                    "status": "blocked",
+                    "reason": "no delivery channel chosen",
+                    "text": "",
+                    "channel": "",
+                }
+                self.club.ledger.append(self.name, "send_invitation", "blocked", m.id,
+                                        "no channel")
                 blocked += 1
                 continue
             fallback = (
@@ -452,7 +487,9 @@ class InvitationAgent(BaseAgent):
                 f"({event['when']}, {event['venue']}, ${event['fee']:.0f}).",
                 fallback,
             )
-            self.club.invites[m.id] = {"status": "sent", "reason": "", "text": text}
+            self.club.invites[m.id] = {
+                "status": "sent", "reason": "", "text": text, "channel": channels[0],
+            }
             sent += 1
         event["status"] = "invited"
         self.club.ledger.append(self.name, "send_invitations", "allow", event["title"],
@@ -613,6 +650,13 @@ def new_club() -> Club:
     }
     for i, m in enumerate(members.values()):
         m.joined = (now + timedelta(days=i * 6)).strftime("%b %d")
+        m.email = f"{m.name.lower()}@example.org"
+        m.phone = f"(718) 555-{1000 + i:04d}"
+        m.channels = {"email": True, "text": i % 3 == 0}
+
+    # Nia prefers text only, so the invite step has a delivery case that is not
+    # the default. Frank has no contact consent at all, which is a different case.
+    members["nia"].channels = {"email": False, "text": True}
 
     ledger.append("club", "charter_adopted", "allow", CLUB_NAME,
                   "small · intentional · tailored")
@@ -658,6 +702,14 @@ def ensure_state() -> Club:
 # only cover component classes this demo introduces, and every colour has a
 # fallback so the app still renders sensibly if the stylesheet is ever missing.
 THEME_FILE = Path(__file__).with_name("theme.css")
+ASSETS = Path(__file__).with_name("assets")
+
+
+def asset(name: str) -> Optional[str]:
+    """Return a local asset path, or None if it is missing."""
+    path = ASSETS / name
+    return str(path) if path.exists() else None
+
 
 FALLBACK_THEME = """<style>
 :root{--gr-ink:#21150f;--gr-muted:#675b56;--gr-cream:#fff8ef;--gr-paper:#fffdf8;
@@ -693,6 +745,10 @@ CSS_ADDITIONS = """<style>
 .gr-card.dend{border-left:4px solid var(--gr-rust,#944011);background:var(--gr-peach,#fff2e5);}
 .gr-card.dallow{border-left:4px solid var(--gr-green,#0c7a63);background:var(--gr-mint,#eaf8ef);}
 .gr-card .gr-small{color:var(--gr-muted,#675b56);}
+.gr-hero .gr-clubflag{display:inline-block;width:fit-content;margin:.1rem 0 .95rem;
+ padding:.34rem .72rem;border-radius:999px;background:var(--gr-mint,#eaf8ef);
+ border:1px solid #cfe6d8;color:var(--gr-deep,#075746);
+ font:800 var(--gr-xs,.82rem)/1.35 var(--gr-font,system-ui);letter-spacing:.02em;}
 .gr-badges{display:flex;flex-wrap:wrap;gap:.4rem;margin:.9rem 0 0;}
 .gr-badge{font:700 var(--gr-xs,.8rem)/1.5 var(--gr-font,system-ui);
  border:1px solid var(--gr-rule,#e5d8ca);border-radius:999px;padding:.2rem .6rem;
@@ -740,14 +796,15 @@ def sidebar(club: Club) -> str:
             "Demo path",
             [
                 "Start here",
-                "1 · Club & consent",
-                "2 · Discover",
-                "3 · Invite",
-                "4 · Gather (human)",
-                "5 · Reflect",
-                "6 · Commons",
-                "7 · Impact",
-                "8 · How it works",
+                "1 · Club",
+                "2 · Community & consent",
+                "3 · Discover",
+                "4 · Invite",
+                "5 · Gather IRL",
+                "6 · Reflect",
+                "7 · Commons",
+                "8 · Impact",
+                "9 · How it works",
             ],
             label_visibility="collapsed",
         )
@@ -790,18 +847,19 @@ def act_start(club: Club) -> None:
     html(f"""
 <section class="gr-hero" aria-labelledby="gr-title">
   <div class="gr-hero-copy">
-    <p class="gr-kicker">Gather IRL Rock Club · Flatbush, Brooklyn</p>
+    <p class="gr-kicker">GatherRhiza Labs</p>
     <h1 id="gr-title">Human-Scale <em>AI</em>, running in the room</h1>
+    <p>Leveraging agentic AI to foster mycelial networks of in-person, joyful gathering
+    that are extraction-proof.</p>
+    <p class="gr-clubflag">GatherIRL Rock Club · Flatbush, Brooklyn</p>
     <p>Five small agents do the before and the after — find the gig, invite the right
-    people, remember what worked, keep the commons. The gathering itself stays human.
-    Everything here runs on a local model, with a receipt for every decision.</p>
+    people, remember what worked, keep the commons. The gathering itself stays human.</p>
     <div class="gr-badges">
       <span class="gr-badge on">● no cloud API calls</span>
       <span class="gr-badge">7B params · ~15 W</span>
       <span class="gr-badge">{len(club.members)} members · 1 neighborhood</span>
       <span class="gr-badge">open source</span>
     </div>
-    <p class="gr-note">Simulated invitations · local model with scripted fallback</p>
   </div>
   <div class="gr-network" aria-hidden="true"></div>
 </section>
@@ -810,15 +868,16 @@ def act_start(club: Club) -> None:
     st.write("")
     c1, c2 = st.columns(2, gap="medium")
     with c1:
-        st.markdown("#### The five-minute path")
+        st.markdown("#### The GatherIRL community path")
         st.markdown(
-            "1. **Club & consent** — every member sets five separate scopes.\n"
-            "2. **Discover** — the agent ranks real local listings and shows its reasons.\n"
-            "3. **Invite** — watch it refuse to message the member who opted out.\n"
-            "4. **Gather** — the agents stop. A human runs the room.\n"
-            "5. **Reflect** — feedback becomes proposals; members decide.\n"
-            "6. **Commons** — a licence checker that actually says no.\n"
-            "7. **Impact** — the grant's own success metrics, live."
+            "1. **Club** — who this club is, and what a gathering looks like.\n"
+            "2. **Community & consent** — every member sets five scopes and a channel.\n"
+            "3. **Discover** — the agent ranks local listings and shows its reasons.\n"
+            "4. **Invite** — watch it refuse to message the member who opted out.\n"
+            "5. **Gather IRL** — the agents stop. A human runs the room.\n"
+            "6. **Reflect** — feedback becomes proposals; members decide.\n"
+            "7. **Commons** — a licence checker that actually says no.\n"
+            "8. **Impact** — the club's own success metrics, live."
         )
     with c2:
         st.markdown("#### What is different here")
@@ -851,14 +910,128 @@ def act_start(club: Club) -> None:
 # =============================================================================
 
 def act_club(club: Club) -> None:
-    st.subheader("1 · The club and its consent")
+    st.subheader("1 · The club")
+    st.caption("GatherIRL Rock Club is a community of fans who gather in person joyfully "
+               "to rock out and support artists.")
+
+    st.markdown(
+        "This page is the club's identity: why it exists, what it produces, and the shape of "
+        "a gathering. Consent belongs to members, so it has its own page."
+    )
+
+    left, right = st.columns(2, gap="large")
+    with left:
+        st.markdown("##### What the club is for")
+        st.markdown(
+            "- **Gathering first.** A room, a band, and enough people to make it feel alive.\n"
+            "- **Artists paid at the door**, not through a platform's take.\n"
+            "- **Continuity.** The same faces, the same opening minute, week after week.\n"
+            "- **A commons.** What the club makes together stays with the club."
+        )
+    with right:
+        st.markdown("##### What it produces")
+        st.markdown(
+            "- A recurring **listening lounge** on Wednesday nights\n"
+            "- **Pre-parties** for local festivals, run by fans\n"
+            "- **Door money routed to artists**, recorded in the ledger\n"
+            "- **Co-creations** — recordings, zines, setlists — in the commons\n"
+            "- **A quiet room** and step-free access at every venue"
+        )
+
+    template = LISTINGS[0]
+    st.markdown("##### A template gathering")
+    tcol, fcol = st.columns([1.35, 1], gap="large")
+    with tcol:
+        card(
+            template["title"],
+            f"{template['when']} · {template['venue']}<br>"
+            f"<span class='gr-small'>{template['note']} · "
+            f"${template['price']:.0f} door · {int(template['artist_share'] * 100)}% to artists · "
+            f"{template['accessibility']}</span>",
+            small="The pattern the club repeats: fan-run, small, all-ages, money to the artists.",
+        )
+        st.caption("Any listing on the Discover page can become this. The template travels; "
+                   "the club fills in the people.")
+    with fcol:
+        flyer = asset("dcf-pre-party.jpg")
+        if flyer:
+            st.image(flyer, caption="The Daisy Chain Fields pre-party flyer, August 1.")
+        else:
+            st.caption("Flyer image not found in assets/.")
+
+    st.markdown("##### From the first gatherings")
+    p1, p2 = st.columns(2, gap="medium")
+    for col, name, caption in (
+        (p1, "first-gathering.jpg",
+         "Flower crowns and a long table: the first-gathering format."),
+        (p2, "why-we-gather.jpg",
+         "From the club's own 'Why We Gather' series."),
+    ):
+        path = asset(name)
+        if path:
+            col.image(path, caption=caption)
+
+    st.markdown("##### Host your own")
+    st.caption("The club publishes the toolkit it used, so the next host does not need us in "
+               "the room. Four of the cards:")
+    toolkit = [
+        ("toolkit-invitation.jpg",
+         "The invitation: throw your own Daisy Chain Fields celebration."),
+        ("toolkit-ambiance.jpg",
+         "Ambiance: daisy chains double as craft, decoration and icebreaker."),
+        ("toolkit-entertainment.jpg",
+         "Entertainment: open mic, karaoke, and a playlist queued before anyone arrives."),
+        ("toolkit-food.jpg",
+         "Food: pizza, sparkling water, a grocery-store spread."),
+    ]
+    row1 = st.columns(2, gap="medium")
+    row2 = st.columns(2, gap="medium")
+    for col, (name, caption) in zip((row1[0], row1[1], row2[0], row2[1]), toolkit):
+        path = asset(name)
+        if path:
+            col.image(path, caption=caption)
+    st.caption("The full checklist — including what the technology does and refuses — is in "
+               "`kit/replication-checklist.md`.")
+
+    st.divider()
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Members", len(club.members))
+    m2.metric("Gatherings held", len(club.history))
+    m3.metric("To artists", f"${club.dollars_to_artists():,.0f}")
+    m4.metric("Works in commons", len(club.works))
+
+    st.info("Next: **Community & consent** — where members set what the club and its agents "
+            "may know and do.")
+
+
+def act_consent(club: Club) -> None:
+    st.subheader("2 · Community & consent")
     st.caption("Every member controls five separate purposes. An agent that needs a purpose "
                "it was not granted gets nothing — not a redacted record, nothing.")
+
+    st.markdown("##### How this page works")
+    st.markdown(
+        "1. **Add a member** with the form at the bottom. New members start with all five "
+        "purposes on, and can switch any of them off.\n"
+        "2. **Tick a purpose** to grant it; untick to withdraw. Every change is written to "
+        "the ledger under the member's name.\n"
+        "3. **Choose a channel.** A member who consents to contact still needs a way to be "
+        "reached: email, text, or both. No channel means no message."
+    )
+    st.caption("Contact details are masked here. Only the steward can reveal them, and they "
+               "are never shared with an agent.")
 
     members = club.member_list()
     rows = []
     for m in members:
-        row = {"Member": m.name, "Artist": m.is_artist}
+        row = {
+            "Member": m.name,
+            "Artist": m.is_artist,
+            "Email": mask_email(m.email),
+            "Phone": mask_phone(m.phone),
+            "Nudge: email": m.channels.get("email", False),
+            "Nudge: text": m.channels.get("text", False),
+        }
         row.update({scope: m.consent.get(scope, False) for scope in SCOPES})
         rows.append(row)
     df = pd.DataFrame(rows)
@@ -867,16 +1040,21 @@ def act_club(club: Club) -> None:
         df,
         hide_index=True,
         width="stretch",
-        disabled=["Member", "Artist"],
+        disabled=["Member", "Artist", "Email", "Phone"],
         column_config={
-            scope: st.column_config.CheckboxColumn(help=desc)
-            for scope, desc in SCOPES.items()
+            "Email": st.column_config.TextColumn(help="Masked; the steward can reveal it"),
+            "Phone": st.column_config.TextColumn(help="Masked; the steward can reveal it"),
+            "Nudge: email": st.column_config.CheckboxColumn(help="May be nudged by email"),
+            "Nudge: text": st.column_config.CheckboxColumn(help="May be nudged by text"),
+            **{scope: st.column_config.CheckboxColumn(help=desc)
+               for scope, desc in SCOPES.items()},
         },
         key=f"consent_matrix_{len(members)}",
     )
 
-    if st.button("Save consent changes", type="primary"):
+    if st.button("Save changes", type="primary"):
         changes = 0
+        unreachable = []
         for i, m in enumerate(members):
             row = edited.iloc[i]
             for scope in SCOPES:
@@ -891,16 +1069,41 @@ def act_club(club: Club) -> None:
                         subject=m.id,
                         detail=f"set to {new}",
                     )
+            for channel in ("email", "text"):
+                column = f"Nudge: {channel}"
+                new = bool(row[column])
+                if new != m.channels.get(channel, False):
+                    m.channels[channel] = new
+                    changes += 1
+                    club.ledger.append(
+                        actor=m.name,
+                        action=f"channel.{channel}",
+                        decision="allow" if new else "withdraw",
+                        subject=m.id,
+                        detail=f"set to {new}",
+                    )
+            if m.consent.get("contact") and not delivery_channels(m):
+                unreachable.append(m.name)
         if changes:
-            st.success(f"{changes} consent change(s) written to the ledger.")
+            st.success(f"{changes} change(s) written to the ledger.")
         else:
             st.caption("No changes to save.")
+        if unreachable:
+            st.warning("Consented to contact but has no channel: " + ", ".join(unreachable)
+                       + ". Add email or text before inviting them.")
 
+    st.markdown("##### Add a member")
     with st.form("add_member_v2", clear_on_submit=True):
         c1, c2 = st.columns([1, 2])
         name = c1.text_input("Name")
         interests = c2.multiselect("Interests", GENRES, default=["indie folk"])
-        artist = st.checkbox("This person is a local artist")
+        c3, c4 = st.columns(2)
+        email = c3.text_input("Email", placeholder="name@example.org")
+        phone = c4.text_input("Phone", placeholder="(718) 555-0100")
+        ch1, ch2, ch3 = st.columns([1, 1, 2])
+        by_email = ch1.checkbox("Nudge by email", value=True)
+        by_text = ch2.checkbox("Nudge by text", value=False)
+        artist = ch3.checkbox("This person is a local artist")
         if st.form_submit_button("Add member"):
             if not name.strip():
                 st.warning("A name helps the demo make sense.")
@@ -911,8 +1114,11 @@ def act_club(club: Club) -> None:
                 club.members[mid] = Member(
                     mid, name.strip(), sorted(set(interests)) or ["indie folk"],
                     default_consent(), is_artist=artist, joined=datetime.now().strftime("%b %d"),
+                    email=email.strip(), phone=phone.strip(),
+                    channels={"email": by_email, "text": by_text},
                 )
-                club.ledger.append(name.strip(), "member_joined", "allow", mid, "consent defaults on")
+                club.ledger.append(name.strip(), "member_joined", "allow", mid,
+                                   "consent defaults on")
                 st.rerun()
 
     st.divider()
@@ -933,7 +1139,7 @@ def act_club(club: Club) -> None:
 # =============================================================================
 
 def act_discover(club: Club) -> None:
-    st.subheader("2 · Discover what is already happening nearby")
+    st.subheader("3 · Discover what is already happening nearby")
     st.caption("The Event Discovery Agent reads a local listing board — not an ad auction — "
                "and explains each ranking.")
 
@@ -990,7 +1196,7 @@ def act_discover(club: Club) -> None:
         club.invites = {}
         club.ledger.append("Event Discovery Agent", "select_gathering", "allow",
                            picked["id"], picked["title"])
-        st.success(f"'{picked['title']}' is now a draft gathering. Go to step 3.")
+        st.success(f"'{picked['title']}' is now a draft gathering. Go to step 4.")
 
 
 # =============================================================================
@@ -998,9 +1204,9 @@ def act_discover(club: Club) -> None:
 # =============================================================================
 
 def act_invite(club: Club) -> None:
-    st.subheader("3 · Invite — and watch consent hold")
+    st.subheader("4 · Invite — and watch consent hold")
     if not club.event:
-        st.warning("Choose a gathering in step 2 first.")
+        st.warning("Choose a gathering in step 3 first.")
         return
 
     event = club.event
@@ -1009,11 +1215,43 @@ def act_invite(club: Club) -> None:
     event["venue"] = c2.text_input("Venue", event["venue"])
     event["fee"] = c3.number_input("Door ($)", 0.0, 40.0, float(event["fee"]), step=1.0)
 
+    st.markdown("##### Delivery & scheduling")
+    st.caption("Each member is invited on the channel they chose in Community & consent. "
+               "Nothing leaves this machine in the demo; the schedule and the edits are real state.")
+    with st.expander("When to send, and how to follow up", expanded=False):
+        d1, d2 = st.columns(2)
+        send_date = d1.date_input("Send date", key="invite_date")
+        send_time = d2.time_input("Send time", key="invite_time")
+        if st.button("Schedule invitations", key="schedule_send"):
+            event["send_at"] = f"{send_date:%a %b %d} · {send_time:%H:%M}"
+            club.ledger.append("Host", "schedule_invitations", "allow", event["title"],
+                               event["send_at"])
+            st.success(f"Invitations scheduled for {event['send_at']}.")
+
+        st.markdown("**Reminder nudges**")
+        n1, n2, n3 = st.columns(3)
+        nudge_on = n1.checkbox("Send nudges", value=True, key="nudge_on")
+        nudge_when = n2.selectbox("When", ["1 day before", "2 hours before", "morning of"],
+                                  key="nudge_when")
+        nudge_channel = n3.selectbox("Channel", ["Member's preference", "Email", "Text"],
+                                     key="nudge_channel")
+        if st.button("Schedule nudges", key="schedule_nudges"):
+            event["nudges"] = {"on": nudge_on, "when": nudge_when, "channel": nudge_channel}
+            club.ledger.append("Host", "schedule_nudges", "allow", event["title"],
+                               f"{nudge_when} · {nudge_channel}")
+            st.success(f"Nudges set: {nudge_when.lower()}, via {nudge_channel.lower()}.")
+
+        if event.get("send_at"):
+            st.caption(f"Scheduled send: {event['send_at']}")
+        if event.get("nudges"):
+            n = event["nudges"]
+            st.caption(f"Nudges {'on' if n['on'] else 'off'} · {n['when']} · {n['channel']}")
+
     if st.button("Draft invitations", type="primary"):
         sent, blocked = InvitationAgent(club).invite_all(event)
-        st.success(f"{sent} invitation(s) drafted · {blocked} blocked by consent.")
+        st.success(f"{sent} invitation(s) drafted · {blocked} blocked.")
         if blocked:
-            st.caption("Open the blocked card below — this is the feature, not a failure.")
+            st.caption("The blocked card below is the feature, not a failure.")
 
     if not club.invites:
         st.info("Draft invitations to see per-member consent enforcement.")
@@ -1025,9 +1263,10 @@ def act_invite(club: Club) -> None:
             if club.invites.get(m.id, {}).get("status") == "sent"]
 
     for m in blocked:
+        inv = club.invites[m.id]
         card(
             f"Blocked · {m.name}",
-            "No message was generated. This member turned off <em>contact</em>.",
+            f"No message was generated: {inv.get('reason', 'consent withheld')}.",
             tone="deny",
             small="Privacy Manager → deny · receipt in ledger",
         )
@@ -1036,14 +1275,39 @@ def act_invite(club: Club) -> None:
         with st.expander(f"{len(sent)} invitations drafted — read one", expanded=False):
             for m in sent:
                 inv = club.invites[m.id]
-                st.markdown(f"**{m.name}** · invitation drafted")
+                st.markdown(f"**{m.name}** · drafted for {inv.get('channel', 'email')}")
                 html(f'<div class="gr-card"><div>{inv["text"]}</div>'
-                     f'<div class="gr-small">sent by the local model · contact consent on</div></div>')
+                     f'<div class="gr-small">written by the local model · contact consent on</div></div>')
+
+    if sent:
+        with st.expander("Edit a message before it goes out", expanded=False):
+            st.caption("Agents draft; the host can always rewrite. Edits are logged without "
+                       "storing the message body.")
+            who = st.selectbox("Message to edit", [m.name for m in sent], key="edit_who")
+            target = next(m for m in sent if m.name == who)
+            edited_text = st.text_area(
+                "Message",
+                value=club.invites[target.id]["text"],
+                key=f"edit_text_{target.id}",
+                height=110,
+            )
+            share = st.selectbox(
+                "Send via",
+                ["email", "text"],
+                index=0 if club.invites[target.id].get("channel", "email") == "email" else 1,
+                key=f"share_{target.id}",
+            )
+            if st.button("Save message", key="save_edit"):
+                club.invites[target.id]["text"] = edited_text
+                club.invites[target.id]["channel"] = share
+                club.ledger.append("Host", "edit_invitation", "allow", target.id,
+                                   f"via {share}")
+                st.success(f"Message to {target.name} saved · will send by {share}.")
 
     st.divider()
     invited = [m for m in club.member_list() if club.invites.get(m.id, {}).get("status") == "sent"]
     if invited:
-        st.markdown("##### Connection nudges (mutual opt-in only)")
+        st.markdown("##### Introduction nudges (mutual opt-in only)")
         st.caption("The agent suggests an introduction and a reason to come — never a phone number. "
                    "Dev has connections switched off, so no suggestion may name him.")
         nudge_for = st.selectbox("Nudge for", [m.name for m in invited], key="nudge_for")
@@ -1074,7 +1338,7 @@ def act_invite(club: Club) -> None:
                                f"{len(ids)} attendees; agents paused")
             club.note("Invitation Agent", "handoff", "allow",
                       f"{len(ids)} attendees · human host takes over")
-            st.success("Attendance locked. The agents are now off. Go to step 4.")
+            st.success("Attendance locked. The agents are now off. Go to step 5.")
 
 
 # =============================================================================
@@ -1082,9 +1346,9 @@ def act_invite(club: Club) -> None:
 # =============================================================================
 
 def act_gather(club: Club) -> None:
-    st.subheader("4 · The gathering belongs to the people in the room")
+    st.subheader("5 · What happens now while we gather?")
     if not club.event or club.event.get("status") not in {"gathering", "gathered"}:
-        st.warning("Lock attendance in step 3 first.")
+        st.warning("Lock attendance in step 4 first.")
         return
 
     event = club.event
@@ -1129,7 +1393,7 @@ def act_gather(club: Club) -> None:
 # =============================================================================
 
 def act_reflect(club: Club) -> None:
-    st.subheader("5 · Learn, propose, then let the community decide")
+    st.subheader("6 · Learn, propose, then let the community decide")
     st.caption("The agent may read only feedback from members who opted into learning. "
                "It can propose; it cannot adopt.")
 
@@ -1190,7 +1454,7 @@ def act_reflect(club: Club) -> None:
 # =============================================================================
 
 def act_commons(club: Club) -> None:
-    st.subheader("6 · A commons with rules a machine can enforce")
+    st.subheader("7 · A commons with rules a machine can enforce")
     st.caption("Co-creations carry provenance and a licence. The same agent answers "
                "'may I use this?' — including when the answer is no.")
 
@@ -1259,7 +1523,7 @@ def act_commons(club: Club) -> None:
 # =============================================================================
 
 def act_impact(club: Club) -> None:
-    st.subheader("7 · The grant's success metrics, measured by the club")
+    st.subheader("8 · The club's success metrics, defined and measured by the community")
 
     rate, returning = club.returning_rate()
     gatherings = len(club.history)
@@ -1276,7 +1540,7 @@ def act_impact(club: Club) -> None:
     m6.metric(
         "Governance participation",
         f"{gov * 100:.0f}%" if gov is not None else "—",
-        help="Adopted proposals ÷ proposals raised. Run step 5 to populate.",
+        help="Adopted proposals ÷ proposals raised. Run step 6 to populate.",
     )
 
     st.divider()
@@ -1337,7 +1601,7 @@ def act_impact(club: Club) -> None:
 # =============================================================================
 
 def act_how(club: Club) -> None:
-    st.subheader("8 · How it works, and what is genuinely new")
+    st.subheader("9 · How it works, and what is genuinely new")
 
     st.markdown("##### Architecture")
     st.code(
@@ -1410,7 +1674,6 @@ def act_how(club: Club) -> None:
 
     st.markdown("##### Honest limits")
     st.markdown(
-        "- Invitations and RSVPs are simulated; no messages leave this machine.\n"
         "- Energy and cost are models with stated assumptions, not measurements.\n"
         "- The 7B model is optional. Without LM Studio the text is scripted, and the UI says so.\n"
         f"- {len(club.members)} members is a demonstration of the mechanism, not evidence of product-community fit."
@@ -1434,26 +1697,24 @@ def main() -> None:
 
     html(f'<header class="gr-masthead"><div class="gr-brand"><span class="gr-mark" '
          f'aria-hidden="true"></span>{APP_NAME}</div>'
-         f'<div class="gr-small">{CLUB_NAME} · Flatbush, Brooklyn</div></header>')
+         f'<div class="gr-small">Flatbush, Brooklyn</div></header>')
 
-    if page == "Start here":
-        act_start(club)
-    elif page.endswith("Club & consent"):
-        act_club(club)
-    elif page.endswith("Discover"):
-        act_discover(club)
-    elif page.endswith("Invite"):
-        act_invite(club)
-    elif page.endswith("Gather (human)"):
-        act_gather(club)
-    elif page.endswith("Reflect"):
-        act_reflect(club)
-    elif page.endswith("Commons"):
-        act_commons(club)
-    elif page.endswith("Impact"):
-        act_impact(club)
-    elif page.endswith("How it works"):
-        act_how(club)
+    routes = {
+        "Start here": act_start,
+        "1 · Club": act_club,
+        "2 · Community & consent": act_consent,
+        "3 · Discover": act_discover,
+        "4 · Invite": act_invite,
+        "5 · Gather IRL": act_gather,
+        "6 · Reflect": act_reflect,
+        "7 · Commons": act_commons,
+        "8 · Impact": act_impact,
+        "9 · How it works": act_how,
+    }
+    routes.get(page, act_start)(club)
 
 
-main()
+# Streamlit sets __name__ to "__main__" when it runs this file, so the demo
+# launches normally; importing the module (for tests and eval) does not.
+if __name__ == "__main__":
+    main()
