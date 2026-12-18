@@ -1676,7 +1676,7 @@ def act_how(club: Club) -> None:
     st.markdown(
         "- Energy and cost are models with stated assumptions, not measurements.\n"
         "- The 7B model is optional. Without LM Studio the text is scripted, and the UI says so.\n"
-        f"- {len(club.members)} members is a demonstration of the mechanism, not evidence of product-community fit."
+       
     )
 
 
