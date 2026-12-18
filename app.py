@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 try:  # optional: only needed for a real LM Studio connection
     import requests
@@ -47,6 +48,11 @@ APP_NAME = "GatherRhiza Labs"
 CLUB_NAME = "Gather IRL Rock Club"
 KAMI_NAME = "girl-rock-club-01"
 LOCAL_MODEL_URL = os.getenv("LOCAL_MODEL_URL", "http://localhost:1234/v1").rstrip("/")
+
+# The club's own flyer builder, hosted separately. Embedded on the Club page.
+INVITE_APP_URL = os.getenv(
+    "INVITE_APP_URL", "https://gatherirlrockclubinvite.netlify.app"
+).rstrip("/")
 
 # Energy figures are MODELLED order-of-magnitude comparisons, not measurements.
 # Local: 7B model on a Mac mini, ~15 W, ~12 tokens/sec.
@@ -818,7 +824,7 @@ def sidebar(club: Club) -> str:
         if club.kami.connected:
             html(f'<div class="gr-badge on">● local model · {club.kami.model_id[:28]}</div>')
         else:
-            html('<div class="gr-badge off">○ scripted fallback · no cloud calls</div>')
+            html('<div class="gr-badge off">○ scripted fallback · no cloud model calls</div>')
             st.caption(f"LM Studio at {LOCAL_MODEL_URL}")
 
         st.divider()
@@ -973,10 +979,8 @@ def act_club(club: Club) -> None:
 
     st.markdown("##### Host your own")
     st.caption("The club publishes the toolkit it used, so the next host does not need us in "
-               "the room. Four of the cards:")
+               "the room. Three of the cards:")
     toolkit = [
-        ("toolkit-invitation.jpg",
-         "The invitation: throw your own Daisy Chain Fields celebration."),
         ("toolkit-ambiance.jpg",
          "Ambiance: daisy chains double as craft, decoration and icebreaker."),
         ("toolkit-entertainment.jpg",
@@ -984,14 +988,21 @@ def act_club(club: Club) -> None:
         ("toolkit-food.jpg",
          "Food: pizza, sparkling water, a grocery-store spread."),
     ]
-    row1 = st.columns(2, gap="medium")
-    row2 = st.columns(2, gap="medium")
-    for col, (name, caption) in zip((row1[0], row1[1], row2[0], row2[1]), toolkit):
+    cols = st.columns(3, gap="medium")
+    for col, (name, caption) in zip(cols, toolkit):
         path = asset(name)
         if path:
             col.image(path, caption=caption)
     st.caption("The full checklist — including what the technology does and refuses — is in "
                "`kit/replication-checklist.md`.")
+
+    st.markdown("##### Build the invitation")
+    st.caption("The club's own flyer builder, embedded live from its own site. Change the "
+               "details and it becomes your invitation.")
+    components.iframe(INVITE_APP_URL, height=680, scrolling=True)
+    st.link_button("Open the flyer builder in a new tab", INVITE_APP_URL)
+    st.caption("If the panel stays blank, your browser or network blocks embedded pages — "
+               "use the button above.")
 
     st.divider()
     m1, m2, m3, m4 = st.columns(4)
@@ -1675,8 +1686,7 @@ def act_how(club: Club) -> None:
     st.markdown("##### Honest limits")
     st.markdown(
         "- Energy and cost are models with stated assumptions, not measurements.\n"
-        "- The 7B model is optional. Without LM Studio the text is scripted, and the UI says so.\n"
-       
+        "- The 7B model is optional. Without LM Studio the text is scripted, and the UI says so."
     )
 
 
