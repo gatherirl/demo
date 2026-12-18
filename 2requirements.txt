@@ -1,0 +1,7 @@
+# Demo runtime
+streamlit>=1.40,<2
+pandas>=2.0
+
+# Optional: only needed to talk to a local LM Studio (OpenAI-compatible) server.
+# The demo runs without it, using a scripted fallback.
+# requests>=2.31
